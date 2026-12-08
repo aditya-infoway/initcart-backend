@@ -87,7 +87,7 @@ class CartViewSet(viewsets.ModelViewSet):
             
             serializer = self.get_serializer(cart_item)
             
-            # 👇 Get campaign price for response
+            # Get campaign price for response
             campaign_data = get_campaign_price_for_product(product_stock.product, request)
             
             response_data = serializer.data
@@ -124,7 +124,7 @@ class CartViewSet(viewsets.ModelViewSet):
         queryset = self.get_queryset()
         serializer = self.get_serializer(queryset, many=True)
         
-        # 👇 Add campaign prices and countdown to each cart item
+        #  Add campaign prices and countdown to each cart item
         cart_data = []
         for item, item_data in zip(queryset, serializer.data):
             campaign_data = get_campaign_price_for_product(item.product_stock.product, request)
@@ -135,7 +135,7 @@ class CartViewSet(viewsets.ModelViewSet):
                 item_data['is_in_campaign'] = True
                 item_data['campaign_details'] = campaign_data
                 
-                # 👇 Add countdown if end_datetime exists
+                # Add countdown if end_datetime exists
                 if campaign_data.get('end_datetime'):
                     from django.utils import timezone
                     now = timezone.now()
@@ -252,7 +252,7 @@ class CartViewSet(viewsets.ModelViewSet):
             
             serializer = self.get_serializer(cart_item)
             
-            # 👇 Add campaign price to response
+            #  Add campaign price to response
             campaign_data = get_campaign_price_for_product(cart_item.product_stock.product, request)
             
             response_data = serializer.data

@@ -29,6 +29,8 @@ from pos.utils.variant_mapping import get_or_create_dest_variant
 # ✅ ADD: Permission imports
 from ecommerce.permissions import IsSuperAdminOrBranchOrPagePermittedEmployee, IsSuperAdminOrPagePermittedEmployee
 
+from pos.utils.invoice_payload import build_invoice_payload_safe
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PERMISSION CLASSES (removing custom, using standard ones)
@@ -107,8 +109,22 @@ class B2BSaleViewSet(ModelViewSet):
             return response
         return Response({'success': True, 'data': B2BSaleListSerializer(qs, many=True).data, 'count': qs.count()})
 
+
     def retrieve(self, request, *args, **kwargs):
-        return Response({'success': True, 'data': B2BSaleDetailSerializer(self.get_object()).data})
+        sale = self.get_object()
+
+        data = B2BSaleDetailSerializer(sale).data
+        data = dict(data)
+
+        data["invoice"] = build_invoice_payload_safe(
+            sale, request, "b2b_sale"
+        )
+
+        return Response({
+            'success': True,
+            'data': data
+        })
+
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):

@@ -9,7 +9,7 @@ from pos.models.mixins import CreatedByMixin
 ENTRY_TYPE_CHOICES = [
     ('company', 'Company'),
     ('manual', 'Manual'),
-]
+]                                           
 
 class items(CreatedByMixin, models.Model):
     # Basic fields

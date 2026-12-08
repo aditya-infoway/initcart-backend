@@ -33,7 +33,7 @@ from ecommerce.permissions import (
     IsSuperAdminOrBranchOrPagePermittedEmployee,
 )
 
-
+from pos.utils.invoice_payload import build_invoice_payload_safe
 # ─────────────────────────────────────────────────────────────────────────────
 # ✅ KEEP THIS - Required for stock_transfer_receipt_views.py, 
 # stock_transfer_refund_views.py and stock_transfer_payment_views.py
@@ -94,11 +94,22 @@ class StockTransferViewSet(ModelViewSet):
             'count': qs.count()
         })
 
+
     def retrieve(self, request, *args, **kwargs):
+        transfer = self.get_object()
+
+        data = StockTransferDetailSerializer(transfer).data
+        data = dict(data)
+
+        data["invoice"] = build_invoice_payload_safe(
+            transfer, request, "stock_transfer"
+        )
+
         return Response({
-            'success': True, 
-            'data': StockTransferDetailSerializer(self.get_object()).data
+            'success': True,
+            'data': data
         })
+
 
     @action(detail=True, methods=['post'])
     def complete(self, request, pk=None):

@@ -16,8 +16,12 @@ from users.models import User
 from rest_framework.generics import RetrieveUpdateDestroyAPIView
 from rest_framework.parsers import MultiPartParser, FormParser , JSONParser
 from rest_framework.generics import UpdateAPIView
+from django.db import transaction
+from django.db.models import ProtectedError
+from rest_framework.exceptions import ValidationError
 
 class AgentRegisterView(generics.CreateAPIView):
+    authentication_classes = [JWTAuthentication, SessionAuthentication]
     serializer_class = AgentRegistrationSerializer
     permission_classes = [AllowAny]
 
@@ -42,14 +46,26 @@ class AgentApproveView(generics.UpdateAPIView):
 
 
 class AgentDetailView(generics.RetrieveUpdateDestroyAPIView):
+    authentication_classes = [JWTAuthentication, SessionAuthentication]
+    permission_classes = [IsSuperAdmin]          # ✅ ab har koi edit/delete nahi kar sakta
     queryset = Agent.objects.all()
-    permission_classes = [IsAuthenticated]
     lookup_field = 'id'
-    
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
+
     def get_serializer_class(self):
         if self.request.method in ['PUT', 'PATCH']:
-            return AgentUpdateSerializer 
+            return AgentUpdateSerializer
         return AgentRegistrationSerializer
+
+    def perform_destroy(self, instance):
+        user = instance.user
+        try:
+            with transaction.atomic():
+                user.delete()      # User delete hone se Agent bhi cascade delete hota hai
+        except ProtectedError:
+            raise ValidationError(
+                {"error": "Is agent ke orders/commissions linked hain, isliye delete nahi ho sakta."}
+            )
     
 # mlm/views/agent_views.py - Update AgentLoginView
 
@@ -105,14 +121,12 @@ class AgentLoginView(APIView):
                 print(f"  Phone lookup error: {e}")
 
         # ── TRY 4: User email se ──────────────────────────────────────────
+        # ── TRY 4: User email se (case-insensitive) ──
         if not user:
             try:
-                user_obj = User.objects.filter(email=username_or_phone).first()
+                user_obj = User.objects.filter(email__iexact=username_or_phone).first()
                 if user_obj:
-                    print(f"  Found user by email: {user_obj.username}")
                     user = authenticate(username=user_obj.username, password=password)
-                    if user:
-                        print(f"  ✅ Auth success: {user.username} (by email)")
             except Exception as e:
                 print(f"  Email lookup error: {e}")
 

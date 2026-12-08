@@ -47,20 +47,29 @@ def ensure_branch_setting(branch):
         )
     return obj
 
+_RESTRICTED_INVOICE_PREFIXES = ("stock_transfer_bank_", "stock_transfer_terms_", "b2b_")
 
+
+def _clean_request_data(request):
+    """Branch role ke liye stock-transfer/B2B invoice fields hata do."""
+    data = request.data.copy()
+    role = getattr(request.user, "role", None)
+    if role not in ("superadmin", "employee"):
+        for key in list(data.keys()):
+            if key.startswith(_RESTRICTED_INVOICE_PREFIXES):
+                data.pop(key, None)
+    return data
 # ─────────────────────────────────────────────────────────────────────────────
 # SETTING VIEWS (with permission check)
 # ─────────────────────────────────────────────────────────────────────────────
 
 class SettingUpdateView(APIView):
     """Update branch settings"""
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
+
     permission_classes = [IsSuperAdminOrBranchOrPagePermittedEmployee]
-    page_key = "/Setting"  # ✅ ADD: Frontend route
+    page_key = "/Setting"
 
     def get_branch(self, user):
-        # ✅ CHANGE: getattr(user, "branch", None) → get_effective_branch()
         return user.get_effective_branch()
 
     def get_user_setting(self, user):
@@ -80,7 +89,6 @@ class SettingUpdateView(APIView):
         return Response(serializer.data)
 
     def patch(self, request):
-        # ✅ CHANGE: get_branch() → get_effective_branch()
         branch = request.user.get_effective_branch()
         if not branch:
             return Response({
@@ -97,7 +105,7 @@ class SettingUpdateView(APIView):
 
         serializer = SettingSerializers(
             user_setting,
-            data=request.data,
+            data=_clean_request_data(request),
             partial=True,
             context={"branch": branch},
         )
@@ -107,7 +115,6 @@ class SettingUpdateView(APIView):
             return Response(serializer.data, status=status.HTTP_200_OK)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
 
 class TaxApplyUpdateView(APIView):
     """Update GST toggle for purchase"""
@@ -198,13 +205,11 @@ class SalesTaxApplyUpdateView(APIView):
 
 class SettingCreateView(APIView):
     """Create branch settings"""
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
+
     permission_classes = [IsSuperAdminOrBranchOrPagePermittedEmployee]
-    page_key = "/Setting"  # ✅ ADD: Frontend route
+    page_key = "/Setting"
 
     def get_branch(self, user):
-        # ✅ CHANGE: getattr(user, "branch", None) → get_effective_branch()
         return user.get_effective_branch()
 
     def get_user_setting(self, user):
@@ -225,7 +230,6 @@ class SettingCreateView(APIView):
         return Response(serializer.data)
 
     def post(self, request):
-        # ✅ CHANGE: get_branch() → get_effective_branch()
         branch = request.user.get_effective_branch()
         if not branch:
             return Response({
@@ -234,7 +238,7 @@ class SettingCreateView(APIView):
             }, status=status.HTTP_400_BAD_REQUEST)
 
         serializer = SettingSerializers(
-            data=request.data,
+            data=_clean_request_data(request),
             context={"branch": branch},
         )
 
@@ -243,8 +247,6 @@ class SettingCreateView(APIView):
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # VOUCHER GENERATOR — Helper API (No page_key, only IsAuthenticated)
 # ─────────────────────────────────────────────────────────────────────────────

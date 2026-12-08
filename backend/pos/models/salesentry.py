@@ -111,7 +111,7 @@ class SalesMaster(CreatedByMixin, models.Model):
     )
     mlm_commission_processed = models.BooleanField(
         default=False,
-        help_text="True = MLM commission already distribute ho gaya",
+        help_text="True = MLM commission already distributed ho gaya",
     )
     @staticmethod
     def update_balance(account, amount, transaction_type):
