@@ -10,8 +10,81 @@ from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from pos.models.items import items, itemvariants
 from pos.utils.barcode_generator import generate_unique_barcode
 
-# ✅ ADD: Permission imports
-from ecommerce.permissions import IsSuperAdminOrBranchOrPagePermittedEmployee, IsSuperAdminOrBranchOrBarcodeCapableEmployee
+from ecommerce.permissions import (
+    IsSuperAdminOrBranchOrPagePermittedEmployee,
+    IsSuperAdminOrBranchOrBarcodeCapableEmployee,
+)
+
+
+# ─────────────────────────────────────────────────────────────────
+# RULES (single source of truth)
+# ─────────────────────────────────────────────────────────────────
+#  1. PENDING se barcode ASSIGN (auto-generate / manual add):
+#       - company / b2b / franchise-stock item (entry_type != 'manual')
+#                       -> SIRF superadmin + employee. Branch/franchise user NAHI.
+#       - manual item   -> superadmin + employee / branch user
+#       - (item hamesha usi branch ka hona chahiye - queryset me filter hai)
+#  2. Jis variant ka barcode pehle se hai, usko generate API se
+#     dobara generate / overwrite NAHI kiya ja sakta.
+#  3. EXISTING barcode ko CHANGE karna (generated tab, edit):
+#       - superadmin           -> kuch bhi (company + manual)
+#       - baaki sab (employee/branch) -> sirf 'manual' item jo
+#         superadmin ne create nahi kiya ho.
+#       - company item -> sirf superadmin.
+# ─────────────────────────────────────────────────────────────────
+
+def _is_superadmin(user):
+    return getattr(user, "role", None) == "superadmin"
+
+
+def _can_overwrite_existing_barcode(user, item):
+    """
+    Returns (allowed: bool, message: str)
+    Sirf tab call karo jab variant par pehle se barcode ho aur
+    naya barcode alag value ka ho (genuine overwrite).
+    """
+    if _is_superadmin(user):
+        return True, ""
+
+    entry_type = getattr(item, "entry_type", None) or "manual"
+
+    if entry_type != "manual":
+        return False, (
+            f"Permission denied: '{entry_type}' type item ka barcode sirf "
+            "superadmin change kar sakta hai."
+        )
+
+    if getattr(item, "created_by_superadmin", False):
+        return False, "Permission denied: This is a superadmin-created item."
+
+    return True, ""
+
+
+COMPANY_ASSIGN_DENIED_MSG = (
+    "Permission denied: company item par barcode sirf superadmin ya "
+    "employee add/generate kar sakta hai."
+)
+
+
+def _can_assign_barcode(user, item):
+    """
+    Khali barcode wale variant par barcode ASSIGN (auto ya manual).
+    - superadmin               -> hamesha
+    - manual item              -> haan (permission class pehle hi check kar chuki)
+    - company / non-manual     -> sirf role == 'employee'
+    Returns (allowed: bool, message: str)
+    """
+    if _is_superadmin(user):
+        return True, ""
+
+    entry_type = getattr(item, "entry_type", None) or "manual"
+    if entry_type == "manual":
+        return True, ""
+
+    if getattr(user, "role", None) == "employee":
+        return True, ""
+
+    return False, COMPANY_ASSIGN_DENIED_MSG
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -20,22 +93,14 @@ from ecommerce.permissions import IsSuperAdminOrBranchOrPagePermittedEmployee, I
 class PendingBarcodesListView(APIView):
     """
     GET /api/pos/barcodes/pending/
-    Returns all item-variants of the logged-in user's branch
-    that have no barcode assigned yet.
-    
-    Query params:
-    - page: Page number (default: 1)
-    - page_size: Items per page (default: 15, max: 100)
-    - search: Search by item name, size, or color
+    Query params: page, page_size (max 100), search
     """
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
+
     permission_classes = [IsSuperAdminOrBranchOrPagePermittedEmployee]
-    page_key = "/PendingBarcodes"  # ✅ ADD: Frontend route
+    page_key = "/PendingBarcodes"
     authentication_classes = [JWTAuthentication, SessionAuthentication]
 
     def get(self, request):
-        # ✅ CHANGE: getattr(request.user, "branch", None) → get_effective_branch()
         branch = request.user.get_effective_branch()
         if not branch:
             return Response(
@@ -43,7 +108,6 @@ class PendingBarcodesListView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Base queryset
         variants = (
             itemvariants.objects.filter(item__branch=branch)
             .filter(Q(barcode__isnull=True) | Q(barcode=""))
@@ -51,7 +115,6 @@ class PendingBarcodesListView(APIView):
             .order_by("item__itemName", "id")
         )
 
-        # Apply search filter if provided
         search = request.GET.get("search", "").strip()
         if search:
             variants = variants.filter(
@@ -60,12 +123,14 @@ class PendingBarcodesListView(APIView):
                 Q(color__icontains=search)
             )
 
-        # Pagination
-        page_size = min(int(request.GET.get("page_size", 15)), 100)
+        try:
+            page_size = max(1, min(int(request.GET.get("page_size", 15)), 100))
+        except (ValueError, TypeError):
+            page_size = 15
         page_number = request.GET.get("page", 1)
-        
+
         paginator = Paginator(variants, page_size)
-        
+
         try:
             page_obj = paginator.page(page_number)
         except PageNotAnInteger:
@@ -73,12 +138,12 @@ class PendingBarcodesListView(APIView):
         except EmptyPage:
             page_obj = paginator.page(paginator.num_pages)
 
-        # Serialize data
         data = [
             {
                 "variant_id":      v.id,
                 "item_id":         v.item.id,
                 "item_name":       v.item.itemName,
+                "entry_type":      v.item.entry_type or "manual",
                 "hsn_code":        v.item.hsnCode or "",
                 "size":            v.size or "",
                 "color":           v.color or "",
@@ -109,21 +174,23 @@ class PendingBarcodesListView(APIView):
 
 
 # ─────────────────────────────────────────────────────────────────
-# 2. GENERATE – single variant
+# 2. GENERATE – single variant (pending -> assign barcode)
 # ─────────────────────────────────────────────────────────────────
 class GenerateSingleBarcodeView(APIView):
     """
     POST /api/pos/barcodes/generate/<variant_id>/
     Body (optional): { "barcode": "MANUAL123" }
+
+    Sirf un variants ke liye jinke paas abhi barcode NAHI hai.
+    Company + manual dono item types ke liye allowed (superadmin /
+    permitted employee), kyunki permission class yahi check karti hai.
     """
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
+
     permission_classes = [IsSuperAdminOrBranchOrBarcodeCapableEmployee]
-    page_key = "/PendingBarcodes"  # ✅ ADD: Frontend route
+    page_key = "/PendingBarcodes"
     authentication_classes = [JWTAuthentication, SessionAuthentication]
 
     def post(self, request, variant_id):
-        # ✅ CHANGE: getattr(request.user, "branch", None) → get_effective_branch()
         branch = request.user.get_effective_branch()
         if not branch:
             return Response(
@@ -132,14 +199,37 @@ class GenerateSingleBarcodeView(APIView):
             )
 
         try:
-            variant = itemvariants.objects.get(id=variant_id, item__branch=branch)
+            variant = itemvariants.objects.select_related("item").get(
+                id=variant_id, item__branch=branch
+            )
         except itemvariants.DoesNotExist:
             return Response(
                 {"success": False, "message": "Variant not found"},
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        manual_barcode = request.data.get("barcode", "").strip()
+        # ✅ NEW: already barcode wale variant ko overwrite hone se roko
+        if variant.barcode:
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "This variant already has a barcode. "
+                        "Use the Generated tab to edit it."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # ✅ NEW: company item par branch/franchise user barcode assign nahi kar sakta
+        allowed, msg = _can_assign_barcode(request.user, variant.item)
+        if not allowed:
+            return Response(
+                {"success": False, "message": msg},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        manual_barcode = (request.data.get("barcode") or "").strip()
 
         if manual_barcode:
             if not manual_barcode.isalnum():
@@ -188,15 +278,15 @@ class BulkGenerateBarcodeView(APIView):
     """
     POST /api/pos/barcodes/bulk-generate/
     Body: { "variant_ids": [1, 2, 3] }
+    Jinke paas barcode pehle se hai unhe skip karta hai (no overwrite).
     """
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
-    permission_classes = [IsSuperAdminOrBranchOrPagePermittedEmployee]
-    page_key = "/PendingBarcodes"  # ✅ ADD: Frontend route
+
+    # ✅ CHANGED: single-generate jaisi hi permission (barcode capable)
+    permission_classes = [IsSuperAdminOrBranchOrBarcodeCapableEmployee]
+    page_key = "/PendingBarcodes"
     authentication_classes = [JWTAuthentication, SessionAuthentication]
 
     def post(self, request):
-        # ✅ CHANGE: getattr(request.user, "branch", None) → get_effective_branch()
         branch = request.user.get_effective_branch()
         if not branch:
             return Response(
@@ -216,7 +306,9 @@ class BulkGenerateBarcodeView(APIView):
 
         for vid in variant_ids:
             try:
-                variant = itemvariants.objects.get(id=vid, item__branch=branch)
+                variant = itemvariants.objects.select_related("item").get(
+                    id=vid, item__branch=branch
+                )
             except itemvariants.DoesNotExist:
                 errors.append({"variant_id": vid, "message": "Not found"})
                 continue
@@ -234,6 +326,12 @@ class BulkGenerateBarcodeView(APIView):
                     "success":             True,
                     "already_had_barcode": True,
                 })
+                continue
+
+            # ✅ NEW: company item par branch/franchise user barcode generate nahi kar sakta
+            allowed, msg = _can_assign_barcode(request.user, variant.item)
+            if not allowed:
+                errors.append({"variant_id": vid, "message": msg})
                 continue
 
             try:
@@ -277,14 +375,12 @@ class UpdateVariantStockView(APIView):
     PUT /api/pos/barcodes/update-stock/<variant_id>/
     Body: { "stock": 10 }
     """
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
+
     permission_classes = [IsSuperAdminOrBranchOrPagePermittedEmployee]
-    page_key = "/PendingBarcodes"  # ✅ ADD: Frontend route
+    page_key = "/PendingBarcodes"
     authentication_classes = [JWTAuthentication, SessionAuthentication]
 
     def put(self, request, variant_id):
-        # ✅ CHANGE: getattr(request.user, "branch", None) → get_effective_branch()
         branch = request.user.get_effective_branch()
         if not branch:
             return Response(
@@ -345,8 +441,7 @@ class CheckBarcodeAvailabilityView(APIView):
     """
     GET /api/pos/barcodes/check/?barcode=XXXX&exclude_variant=<id>
     """
-    
-    # ✅ KEEP: IsAuthenticated (helper API, no page_key needed)
+
     permission_classes = [IsAuthenticated]
     authentication_classes = [JWTAuthentication, SessionAuthentication]
 
@@ -378,17 +473,13 @@ class CheckBarcodeAvailabilityView(APIView):
 class GeneratedBarcodesListView(APIView):
     """
     GET /api/pos/barcodes/generated/
-    Returns all item-variants of the logged-in user's branch
-    that already HAVE a barcode — with item_name included directly.
     """
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
+
     permission_classes = [IsSuperAdminOrBranchOrPagePermittedEmployee]
-    page_key = "/PendingBarcodes"  # ✅ ADD: Frontend route
+    page_key = "/PendingBarcodes"
     authentication_classes = [JWTAuthentication, SessionAuthentication]
 
     def get(self, request):
-        # ✅ CHANGE: getattr(request.user, "branch", None) → get_effective_branch()
         branch = request.user.get_effective_branch()
         if not branch:
             return Response(
@@ -404,7 +495,6 @@ class GeneratedBarcodesListView(APIView):
             .order_by("item__itemName", "id")
         )
 
-        # Apply search filter if provided
         search = request.GET.get("search", "").strip()
         if search:
             variants = variants.filter(
@@ -414,12 +504,14 @@ class GeneratedBarcodesListView(APIView):
                 Q(color__icontains=search)
             )
 
-        # Pagination
-        page_size = min(int(request.GET.get("page_size", 15)), 100)
+        try:
+            page_size = max(1, min(int(request.GET.get("page_size", 15)), 100))
+        except (ValueError, TypeError):
+            page_size = 15
         page_number = request.GET.get("page", 1)
-        
+
         paginator = Paginator(variants, page_size)
-        
+
         try:
             page_obj = paginator.page(page_number)
         except PageNotAnInteger:
@@ -432,13 +524,15 @@ class GeneratedBarcodesListView(APIView):
                 "variant_id":    v.id,
                 "item_id":       v.item.id,
                 "item_name":     v.item.itemName,
-                "entry_type":    v.item.entry_type,
+                "entry_type":    v.item.entry_type or "manual",
+                # ✅ NEW: frontend ko edit-button decide karne ke liye
+                "created_by_superadmin": bool(getattr(v.item, "created_by_superadmin", False)),
                 "hsn_code":      v.item.hsnCode or "",
                 "size":          v.size or "",
                 "color":         v.color or "",
                 "mrp":           float(v.mrp or 0),
                 "sales_price":   float(v.salesPrice or 0),
-                "purchase_price":float(v.purchasePrice or 0),
+                "purchase_price": float(v.purchasePrice or 0),
                 "current_stock": v.current_stock or v.opStock or 0,
                 "op_stock":      v.opStock or 0,
                 "barcode":       v.barcode,
@@ -469,43 +563,42 @@ class UpdateExistingBarcodeView(APIView):
     """
     PUT /api/pos/barcodes/update/<variant_id>/
     Body: { "barcode": "NEW_BARCODE" }
-    
-    Permission Rules:
-    - Superadmin: Can update ANY item (company or manual) in their branch
-    - Employee (via purchase-add permission OR PendingBarcodes permission):
-        - Can freely ASSIGN a barcode to a variant that has none, OR
-          re-submit the SAME barcode value (e.g. after auto-generate
-          already persisted it) — this is a no-op, not an overwrite.
-        - Can only OVERWRITE an EXISTING barcode with a DIFFERENT value
-          if the item is 'manual' entry_type AND was not created by superadmin.
+
+    Rules:
+    - Barcode khali hai  -> permitted user assign kar sakta hai (company + manual).
+    - Same value         -> no-op.
+    - Existing barcode ko DIFFERENT value se overwrite:
+        * superadmin            -> allowed (company + manual)
+        * baaki sab             -> sirf 'manual' item, jo superadmin-created na ho.
+        * company item          -> sirf superadmin.
     """
-    
+
     permission_classes = [IsSuperAdminOrBranchOrBarcodeCapableEmployee]
     page_key = "/PendingBarcodes"
     authentication_classes = [JWTAuthentication, SessionAuthentication]
 
     def put(self, request, variant_id):
         user = request.user
-        
-        branch = request.user.get_effective_branch()
+
+        branch = user.get_effective_branch()
         if not branch:
             return Response(
                 {"success": False, "message": "No branch linked to this user"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Get the variant
         try:
-            variant = itemvariants.objects.get(id=variant_id, item__branch=branch)
+            variant = itemvariants.objects.select_related("item").get(
+                id=variant_id, item__branch=branch
+            )
         except itemvariants.DoesNotExist:
             return Response(
                 {"success": False, "message": "Variant not found"},
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        # ─── GET & VALIDATE NEW BARCODE FIRST ──────────────────────
-        new_barcode = request.data.get("barcode", "").strip()
-        
+        new_barcode = (request.data.get("barcode") or "").strip()
+
         if not new_barcode:
             return Response(
                 {"success": False, "message": "barcode field is required"},
@@ -521,64 +614,45 @@ class UpdateExistingBarcodeView(APIView):
         old_barcode = variant.barcode
         item = variant.item
 
-        # ─── ✅ SAME-VALUE SHORT-CIRCUIT (before permission restriction) ──
-        # Ye case tab hota hai jab auto-generate step ne already DB me
-        # barcode save kar diya tha, aur "Save Barcode" click sirf usi
-        # value ko confirm kar raha hai — ye overwrite nahi hai, isliye
-        # entry_type/created_by_superadmin restriction yahan apply nahi honi chahiye.
+        # Same value -> no-op
         if old_barcode == new_barcode:
             return Response(
                 {
                     "success": True,
                     "variant_id": variant.id,
                     "barcode": new_barcode,
+                    "new_barcode": new_barcode,
                     "message": "Barcode unchanged (same value)",
                     "updated": False,
                 },
                 status=status.HTTP_200_OK,
             )
 
-        # ─── PERMISSION CHECK (sirf genuine overwrite ke liye) ─────
-        is_superadmin = user.role == 'superadmin'
+        # Overwrite  -> _can_overwrite_existing_barcode
+        # Khali par assign -> _can_assign_barcode (company item = superadmin/employee)
+        if old_barcode:
+            allowed, msg = _can_overwrite_existing_barcode(user, item)
+        else:
+            allowed, msg = _can_assign_barcode(user, item)
+        if not allowed:
+            return Response(
+                {"success": False, "message": msg},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
-        if is_superadmin:
-            pass  # Allowed
-        elif old_barcode:
-            # ✅ Sirf EXISTING (aur DIFFERENT value se overwrite hone wala) barcode
-            #    ke case me hi ye extra restriction lagao
-            if item.entry_type != 'manual':
-                return Response(
-                    {
-                        "success": False,
-                        "message": (
-                            f"Permission denied: Cannot update barcode for '{item.entry_type}' type item. "
-                            "Only manual items can be updated by normal branch users."
-                        )
-                    },
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-            if item.created_by_superadmin:
-                return Response(
-                    {"success": False, "message": "Permission denied: This is a superadmin-created item."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-        # else: old_barcode khali tha → naya barcode assign karna hai →
-        #       koi extra restriction nahi
-
-        # ─── CHECK UNIQUENESS ───────────────────────────────────────
+        # Uniqueness (branch-wise)
         if itemvariants.objects.filter(
-            barcode=new_barcode, 
-            item__branch=branch
+            barcode=new_barcode,
+            item__branch=branch,
         ).exclude(id=variant_id).exists():
             return Response(
                 {
                     "success": False,
-                    "message": f"Barcode '{new_barcode}' already in use in this branch"
+                    "message": f"Barcode '{new_barcode}' already in use in this branch",
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # ─── UPDATE BARCODE ──────────────────────────────────────
         variant.barcode = new_barcode
         variant.save(update_fields=["barcode"])
 
@@ -586,8 +660,8 @@ class UpdateExistingBarcodeView(APIView):
             {
                 "success": True,
                 "variant_id": variant.id,
-                "item_name": variant.item.itemName,
-                "entry_type": variant.item.entry_type,
+                "item_name": item.itemName,
+                "entry_type": item.entry_type,
                 "old_barcode": old_barcode or None,
                 "new_barcode": new_barcode,
                 "updated": True,
@@ -596,30 +670,25 @@ class UpdateExistingBarcodeView(APIView):
             status=status.HTTP_200_OK,
         )
 
+
 # ─────────────────────────────────────────────────────────────────
 # 8. BULK UPDATE BARCODES
 # ─────────────────────────────────────────────────────────────────
 class BulkUpdateBarcodesView(APIView):
     """
     POST /api/pos/barcodes/bulk-update/
-    Body: {
-        "updates": [
-            {"variant_id": 1, "barcode": "NEW001"},
-            {"variant_id": 2, "barcode": "NEW002"}
-        ]
-    }
+    Body: { "updates": [ {"variant_id": 1, "barcode": "NEW001"}, ... ] }
+    Rules single update jaise hi hain.
     """
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
-    permission_classes = [IsSuperAdminOrBranchOrPagePermittedEmployee]
-    page_key = "/PendingBarcodes"  # ✅ ADD: Frontend route
+
+    permission_classes = [IsSuperAdminOrBranchOrBarcodeCapableEmployee]
+    page_key = "/PendingBarcodes"
     authentication_classes = [JWTAuthentication, SessionAuthentication]
 
     def post(self, request):
         user = request.user
-        
-        # ✅ CHANGE: getattr(request.user, "branch", None) → get_effective_branch()
-        branch = request.user.get_effective_branch()
+
+        branch = user.get_effective_branch()
         if not branch:
             return Response(
                 {"success": False, "message": "No branch linked to this user"},
@@ -633,13 +702,12 @@ class BulkUpdateBarcodesView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        is_superadmin = user.role == 'superadmin'
         results = []
         errors = []
 
         for update in updates:
             variant_id = update.get("variant_id")
-            new_barcode = update.get("barcode", "").strip()
+            new_barcode = (update.get("barcode") or "").strip()
 
             if not variant_id:
                 errors.append({"variant_id": None, "message": "variant_id missing"})
@@ -649,61 +717,64 @@ class BulkUpdateBarcodesView(APIView):
                 errors.append({"variant_id": variant_id, "message": "barcode missing"})
                 continue
 
+            if not new_barcode.isalnum():
+                errors.append({
+                    "variant_id": variant_id,
+                    "message": "Barcode must be alphanumeric",
+                })
+                continue
+
             try:
-                variant = itemvariants.objects.get(id=variant_id, item__branch=branch)
+                variant = itemvariants.objects.select_related("item").get(
+                    id=variant_id, item__branch=branch
+                )
             except itemvariants.DoesNotExist:
                 errors.append({"variant_id": variant_id, "message": "Variant not found"})
                 continue
 
-            # Permission check
             item = variant.item
-            if not is_superadmin and item.entry_type != 'manual':
-                errors.append({
+            old_barcode = variant.barcode
+
+            # Same value -> no-op
+            if old_barcode == new_barcode:
+                results.append({
                     "variant_id": variant_id,
-                    "message": f"Cannot update {item.entry_type} type item"
+                    "item_name": item.itemName,
+                    "old_barcode": old_barcode or None,
+                    "new_barcode": new_barcode,
+                    "updated": False,
+                    "success": True,
                 })
                 continue
 
-            if not is_superadmin and item.created_by_superadmin:
-                errors.append({
-                    "variant_id": variant_id,
-                    "message": "Cannot update superadmin-created item"
-                })
+            if old_barcode:
+                allowed, msg = _can_overwrite_existing_barcode(user, item)
+            else:
+                allowed, msg = _can_assign_barcode(user, item)
+            if not allowed:
+                errors.append({"variant_id": variant_id, "message": msg})
                 continue
 
-            # Validate format
-            if not new_barcode.isalnum():
-                errors.append({
-                    "variant_id": variant_id,
-                    "message": "Barcode must be alphanumeric"
-                })
-                continue
-
-            # Check uniqueness
+            # Uniqueness
             if itemvariants.objects.filter(
                 barcode=new_barcode,
-                item__branch=branch
+                item__branch=branch,
             ).exclude(id=variant_id).exists():
                 errors.append({
                     "variant_id": variant_id,
-                    "message": f"Barcode '{new_barcode}' already in use"
+                    "message": f"Barcode '{new_barcode}' already in use",
                 })
                 continue
 
-            old_barcode = variant.barcode
-            if old_barcode != new_barcode:
-                variant.barcode = new_barcode
-                variant.save(update_fields=["barcode"])
-                updated = True
-            else:
-                updated = False
+            variant.barcode = new_barcode
+            variant.save(update_fields=["barcode"])
 
             results.append({
                 "variant_id": variant_id,
-                "item_name": variant.item.itemName,
+                "item_name": item.itemName,
                 "old_barcode": old_barcode or None,
                 "new_barcode": new_barcode,
-                "updated": updated,
+                "updated": True,
                 "success": True,
             })
 
@@ -717,5 +788,3 @@ class BulkUpdateBarcodesView(APIView):
             },
             status=status.HTTP_200_OK,
         )
-        
-        

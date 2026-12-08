@@ -73,64 +73,64 @@ class BankReceipt(CreatedByMixin, models.Model):
             models.UniqueConstraint(fields=['branch', 'voucher_no'], name='unique_br_per_branch')
         ]
 
-def save(self, *args, **kwargs):
-    with transaction.atomic():
-        is_new = self._state.adding
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            is_new = self._state.adding
 
-        if is_new:
+            if is_new:
 
-            amount_decimal = Decimal(str(self.amount))
-            
-            self.bank_account.current_balance = Decimal(str(self.bank_account.current_balance)) + amount_decimal
-            self.bank_account.save(update_fields=["current_balance"])
-
-            should_update_party = False
-
-            if self.sales_entry and self.sales_entry.payment_terms.lower() == "credit":
-                should_update_party = True
-            elif self.type == "SBR" and not self.sales_entry:
-                should_update_party = True
-
-            if self.stock_transfer:
-                should_update_party = True
-                
-            if self.stock_return:             
-                should_update_party = True 
-                
-            if self.b2b_sale:
-                should_update_party = True       
-
-            if self.purchase_return:
-                should_update_party = False
-                print(f" PRBR - Purchase Return receipt, party balance unchanged")
-
-            if should_update_party:
-                print(f" Updating party balance for credit payment")
-                
-                #  Sabko Decimal mein convert karo
-                current_balance = Decimal(str(self.op_account.current_balance))
                 amount_decimal = Decimal(str(self.amount))
                 
-                if self.op_account.current_drcr == "Cr":
-                    if amount_decimal > current_balance:
-                        self.op_account.current_balance = amount_decimal - current_balance
-                        self.op_account.current_drcr = "Dr"
-                    elif amount_decimal < current_balance:
-                        self.op_account.current_balance = current_balance - amount_decimal
-                    else:
-                        self.op_account.current_balance = Decimal('0.00')
-                else:  # Dr
-                    if amount_decimal > current_balance:
-                        self.op_account.current_balance = amount_decimal - current_balance
-                        self.op_account.current_drcr = "Cr"
-                    elif amount_decimal < current_balance:
-                        self.op_account.current_balance = current_balance - amount_decimal
-                    else:
-                        self.op_account.current_balance = Decimal('0.00')
+                self.bank_account.current_balance = Decimal(str(self.bank_account.current_balance)) + amount_decimal
+                self.bank_account.save(update_fields=["current_balance"])
 
-                self.op_account.save(update_fields=["current_balance", "current_drcr"])
-                print(f" Party balance updated: {self.op_account.current_balance} {self.op_account.current_drcr}")
-            else:
-                print(f"No party balance update needed")
+                should_update_party = False
 
-        super().save(*args, **kwargs)
+                if self.sales_entry and self.sales_entry.payment_terms.lower() == "credit":
+                    should_update_party = True
+                elif self.type == "SBR" and not self.sales_entry:
+                    should_update_party = True
+
+                if self.stock_transfer:
+                    should_update_party = True
+                    
+                if self.stock_return:             
+                    should_update_party = True 
+                    
+                if self.b2b_sale:
+                    should_update_party = True       
+
+                if self.purchase_return:
+                    should_update_party = False
+                    print(f" PRBR - Purchase Return receipt, party balance unchanged")
+
+                if should_update_party:
+                    print(f" Updating party balance for credit payment")
+                    
+                    #  Sabko Decimal mein convert karo
+                    current_balance = Decimal(str(self.op_account.current_balance))
+                    amount_decimal = Decimal(str(self.amount))
+                    
+                    if self.op_account.current_drcr == "Cr":
+                        if amount_decimal > current_balance:
+                            self.op_account.current_balance = amount_decimal - current_balance
+                            self.op_account.current_drcr = "Dr"
+                        elif amount_decimal < current_balance:
+                            self.op_account.current_balance = current_balance - amount_decimal
+                        else:
+                            self.op_account.current_balance = Decimal('0.00')
+                    else:  # Dr
+                        if amount_decimal > current_balance:
+                            self.op_account.current_balance = amount_decimal - current_balance
+                            self.op_account.current_drcr = "Cr"
+                        elif amount_decimal < current_balance:
+                            self.op_account.current_balance = current_balance - amount_decimal
+                        else:
+                            self.op_account.current_balance = Decimal('0.00')
+
+                    self.op_account.save(update_fields=["current_balance", "current_drcr"])
+                    print(f" Party balance updated: {self.op_account.current_balance} {self.op_account.current_drcr}")
+                else:
+                    print(f"No party balance update needed")
+
+            super().save(*args, **kwargs)

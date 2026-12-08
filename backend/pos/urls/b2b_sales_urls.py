@@ -28,6 +28,7 @@ urlpatterns = [
     # Custom endpoints
     path('b2b-sales/franchise-branches/', FranchiseBranchListView.as_view(), name='b2b-franchise-branches'),
     path('b2b-sales/item-tax/', B2BSaleItemTaxAPIView.as_view(), name='b2b-item-tax'),
+    path('b2b-sales/my-branch-items-paged/', B2BMyBranchItemsView.as_view(), name='b2b-my-branch-items-paged'),
     path('b2b-sales/my-branch-items/', MyBranchItemsView.as_view(), name='b2b-my-branch-items'),
     path('b2b-sales/pending-verification/', PendingB2BSaleView.as_view(), name='b2b-pending-verification'),
     path('b2b-sales/<int:sale_id>/items/', B2BSaleItemDetailView.as_view(), name='b2b-sale-items'),

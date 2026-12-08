@@ -118,128 +118,159 @@ def generate_voucher(request):
         "branch": branch.branch_name,
     })
 
+# ─────────────────────────────────────────────────────────────────────────────
+# SPLIT PAYMENT HELPERS
+# ─────────────────────────────────────────────────────────────────────────────
+TWO = Decimal("0.01")
 
+
+class SaleValidationError(Exception):
+    """Payment/items galat ho to raise hota hai -> 400 response."""
+
+
+def _q2(v):
+    return Decimal(str(v)).quantize(TWO, rounding=ROUND_HALF_UP)
+
+
+def _next_receipt_voucher(model, branch, key):
+    """key = 'CR' (cash receipt) ya 'BR' (bank receipt). Next voucher no deta hai."""
+    settings_obj = setting.objects.filter(branch=branch).first()
+    prefix = getattr(settings_obj, key, key) if settings_obj else key
+
+    now = datetime.now()
+    fy_start = now.year if now.month >= 4 else now.year - 1
+    fy = f"{str(fy_start)[2:]}-{str(fy_start + 1)[2:]}"
+    pattern = f"{prefix}/{fy}/"
+
+    last = model.objects.filter(
+        branch=branch, voucher_no__startswith=pattern
+    ).order_by("-id").first()
+
+    last_no = 0
+    if last and last.voucher_no:
+        try:
+            last_no = int(last.voucher_no.split("/")[-1])
+        except (ValueError, IndexError):
+            last_no = 0
+
+    next_no = last_no + 1
+    voucher_no = f"{pattern}{str(next_no).zfill(4)}"
+    while model.objects.filter(branch=branch, voucher_no=voucher_no).exists():
+        next_no += 1
+        voucher_no = f"{pattern}{str(next_no).zfill(4)}"
+    return voucher_no
+
+
+def _parse_payments(data, branch):
+    """
+    Naya payload:
+      payments = [{"mode":"cash","account":5,"amount":500},
+                  {"mode":"bank","account":9,"amount":300,"bank_mode":"UPI"}]
+      (payments me jo nahi aaya = Credit/baki)
+    Purana payload (payment_terms + cash_account/bank_account) bhi chalta hai.
+    amount=None ka matlab "poora bill".
+    """
+    raw = data.get("payments")
+    if raw is None:  # ---- purana (legacy) payload ----
+        terms = str(data.get("payment_terms") or "").lower()
+        if terms == "cash":
+            raw = [{"mode": "cash", "account": data.get("cash_account"), "amount": None}]
+        elif terms == "bank":
+            raw = [{"mode": "bank", "account": data.get("bank_account"),
+                    "amount": None, "bank_mode": "UPI"}]
+        else:
+            raw = []
+
+    if not isinstance(raw, list):
+        raise SaleValidationError("payments ek list honi chahiye")
+
+    rows = []
+    for i, p in enumerate(raw, 1):
+        kind = str(p.get("mode") or "").lower()
+        if kind not in ("cash", "bank"):
+            raise SaleValidationError(f"Payment row {i}: mode cash ya bank hona chahiye")
+        if not p.get("account"):
+            raise SaleValidationError(f"Payment row {i}: account select karo")
+        try:
+            account_id = int(p["account"])
+        except (TypeError, ValueError):
+            raise SaleValidationError(f"Payment row {i}: account galat hai")
+
+        amt = p.get("amount")
+        amt = None if amt in (None, "") else _q2(amt)
+        if amt is not None and amt <= 0:
+            continue  # 0 amount wali row ignore
+
+        rows.append({
+            "kind": kind,
+            "account": account_id,
+            "amount": amt,
+            "bank_mode": (p.get("bank_mode") or "UPI"),
+        })
+
+    if len(rows) > 1 and any(r["amount"] is None for r in rows):
+        raise SaleValidationError("Multiple payment rows me har row ka amount dena zaruri hai")
+
+    # accounts isi branch ke aur sahi type ke hone chahiye
+    for kind, group in (("cash", "Case In Hand"), ("bank", "Bank Account")):
+        ids = {r["account"] for r in rows if r["kind"] == kind}
+        if ids:
+            found = set(
+                Account.objects.filter(id__in=ids, branch=branch, group=group)
+                .values_list("id", flat=True)
+            )
+            if found != ids:
+                raise SaleValidationError(f"Galat {kind} account select hua hai")
+    return rows
 # ─────────────────────────────────────────────────────────────────────────────
 # MAIN CRUD VIEWS (with permission check)
 # ─────────────────────────────────────────────────────────────────────────────
 
 class SalesEntryCreateAPIView(APIView):
-    """Create a new sales entry"""
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
+    """Create a new sales entry (Credit + multiple Cash + multiple Bank split supported)"""
+
     permission_classes = [IsSuperAdminOrBranchOrPagePermittedEmployee]
-    page_key = "/Addsalesitem"  # ✅ ADD: Frontend route
-
-    def get_branch_from_user(self, user):
-        """Get branch associated with the user"""
-        # ✅ CHANGE: Branch.objects.get(user=user) → get_effective_branch()
-        return user.get_effective_branch()
-
-    def generate_cash_receipt_voucher(self, branch):
-        from datetime import datetime
-        settings_obj = setting.objects.filter(branch=branch).first()
-        prefix = getattr(settings_obj, "CR", "CR") if settings_obj else "CR"
-
-        now = datetime.now()
-        year = now.year
-        fy_start = year if now.month >= 4 else year - 1
-        fy_end = fy_start + 1
-        fy = f"{str(fy_start)[2:]}-{str(fy_end)[2:]}"
-        pattern = f"{prefix}/{fy}/"
-
-        last_voucher = CashReceipt.objects.filter(
-            branch=branch,
-            voucher_no__startswith=pattern
-        ).order_by("-id").first()
-
-        last_no = 0
-        if last_voucher and last_voucher.voucher_no:
-            try:
-                last_no = int(last_voucher.voucher_no.split("/")[-1])
-            except (ValueError, IndexError):
-                last_no = 0
-
-        next_no = last_no + 1
-        voucher_no = f"{pattern}{str(next_no).zfill(4)}"
-
-        while CashReceipt.objects.filter(branch=branch, voucher_no=voucher_no).exists():
-            next_no += 1
-            voucher_no = f"{pattern}{str(next_no).zfill(4)}"
-
-        return voucher_no
-
-    def generate_bank_receipt_voucher(self, branch):
-        from datetime import datetime
-        settings_obj = setting.objects.filter(branch=branch).first()
-        prefix = getattr(settings_obj, "BR", "BR") if settings_obj else "BR"
-
-        now = datetime.now()
-        year = now.year
-        fy_start = year if now.month >= 4 else year - 1
-        fy_end = fy_start + 1
-        fy = f"{str(fy_start)[2:]}-{str(fy_end)[2:]}"
-        pattern = f"{prefix}/{fy}/"
-
-        last_voucher = BankReceipt.objects.filter(
-            branch=branch,
-            voucher_no__startswith=pattern
-        ).order_by("-id").first()
-
-        last_no = 0
-        if last_voucher and last_voucher.voucher_no:
-            try:
-                last_no = int(last_voucher.voucher_no.split("/")[-1])
-            except (ValueError, IndexError):
-                last_no = 0
-
-        next_no = last_no + 1
-        voucher_no = f"{pattern}{str(next_no).zfill(4)}"
-
-        while BankReceipt.objects.filter(branch=branch, voucher_no=voucher_no).exists():
-            next_no += 1
-            voucher_no = f"{pattern}{str(next_no).zfill(4)}"
-
-        return voucher_no
+    page_key = "/Addsalesitem"
 
     @transaction.atomic
     def post(self, request):
         try:
-            # ✅ CHANGE: Branch.objects.get(user=request.user) → get_effective_branch()
             branch = request.user.get_effective_branch()
             if not branch:
                 return Response({
                     "success": False,
                     "error": "No branch linked to this user"
                 }, status=status.HTTP_400_BAD_REQUEST)
-            
+
             data = request.data
             items_data = data.get("items", [])
+            if not items_data:
+                raise SaleValidationError("Add at least one item")
+
+            payments = _parse_payments(data, branch)
+
             dueDate = data.get("dueDate") or None
-            
             settings_obj = setting.objects.filter(branch=branch).first()
             sales_gst_toggle = getattr(settings_obj, 'sales_gst_toggle', True)
 
-            # CREATE SALES MASTER
             referral_code = (data.get("referral_code") or "").strip() or None
             referral_agent_id = data.get("referral_agent_id") or None
             freight = Decimal(str(data.get("frightcharge") or 0))
-            other   = Decimal(str(data.get("otherexpnse") or 0))
-            rnd     = Decimal(str(data.get("roundamount") or 0))
+            other = Decimal(str(data.get("otherexpnse") or 0))
+            rnd = Decimal(str(data.get("roundamount") or 0))
 
-            # grand_total 0 se banao -> credit balance abhi update nahi hoga (final total baad me)
+            # payment_terms abhi temporary — totals ke baad final hoga
             sales = SalesMaster.objects.create(
                 branch=branch,
                 date=data["date"],
                 dueDate=dueDate,
                 customer_id=data["customer"],
-                payment_terms=data["payment_terms"],
+                payment_terms="Cash",
                 narration=data.get("narration", ""),
                 total_basic=Decimal("0"),
                 total_discount=Decimal("0"),
                 total_tax=Decimal("0"),
                 grand_total=Decimal("0"),
-                bank_account_id=data.get("bank_account"),
-                case_account_id=data.get("cash_account"),
                 otherexpnse=other,
                 frightcharge=freight,
                 roundamount=rnd,
@@ -248,7 +279,6 @@ class SalesEntryCreateAPIView(APIView):
                 created_by=request.user,
             )
 
-            # CREATE ITEMS  (tumhara purana for-loop jaisa tha waisa hi rehne do)
             for it in items_data:
                 SalesItem.objects.create(
                     sales=sales,
@@ -271,94 +301,127 @@ class SalesEntryCreateAPIView(APIView):
                     gst_toggle_status=sales_gst_toggle,
                 )
 
-            # ✅ Totals SERVER se (SalesItem.save() ne jo final amounts banaye unse)
+            # ── Totals SERVER se ──
             agg = sales.items.aggregate(
                 b=Sum("basic_amount"), d=Sum("discount_amount"),
                 t=Sum("tax_amount"), n=Sum("net_amount"),
             )
-            sales.total_basic    = agg["b"] or Decimal("0")
+            grand = (agg["n"] or Decimal("0")) + freight + other + rnd
+            sales.total_basic = agg["b"] or Decimal("0")
             sales.total_discount = agg["d"] or Decimal("0")
-            sales.total_tax      = agg["t"] or Decimal("0")
-            sales.grand_total    = (agg["n"] or Decimal("0")) + freight + other + rnd
-            sales.save(update_fields=["total_basic", "total_discount", "total_tax", "grand_total"])
+            sales.total_tax = agg["t"] or Decimal("0")
+            sales.grand_total = grand
 
-            # ✅ Credit sale: customer Dr ab final amount par
-            if sales.payment_terms.lower() == "credit":
+            # ── Payment split: Cash/Bank jitna mila, baki = Credit ──
+            for p in payments:
+                if p["amount"] is None:          # legacy: poora bill
+                    p["amount"] = _q2(grand)
+
+            paid = sum((p["amount"] for p in payments), Decimal("0"))
+            if paid - grand > TWO:
+                raise SaleValidationError(
+                    f"Received amount (₹{paid}) bill total (₹{grand}) se zyada hai"
+                )
+            if paid > grand and payments:        # paise ka rounding farak
+                payments[-1]["amount"] -= (paid - grand)
+                paid = grand
+
+            credit = _q2(grand - paid)
+            if credit < TWO:
+                credit = Decimal("0.00")
+
+            has_cash = any(p["kind"] == "cash" for p in payments)
+            has_bank = any(p["kind"] == "bank" for p in payments)
+
+            if credit > 0:
+                terms = "Credit"
+            elif has_cash and has_bank:
+                terms = "Split"
+            elif has_bank:
+                terms = "Bank"
+            else:
+                terms = "Cash"
+
+            sales.payment_terms = terms
+            sales.case_account_id = next((p["account"] for p in payments if p["kind"] == "cash"), None)
+            sales.bank_account_id = next((p["account"] for p in payments if p["kind"] == "bank"), None)
+            sales.save(update_fields=[
+                "total_basic", "total_discount", "total_tax", "grand_total",
+                "payment_terms", "case_account", "bank_account",
+            ])
+
+            # Credit sale: customer Dr poore bill par (receipts isse apne aap kam karengi)
+            if terms == "Credit":
                 SalesMaster.update_balance(sales.customer, sales.grand_total, "Dr")
 
             post_tax_to_accounts(branch, "sales", sales.items.all())
-            # CREATE RECEIPT
-            payment_terms = data["payment_terms"].lower()
-            receipt_created = False
-            receipt_id = None
-            receipt_voucher = None
 
-            if payment_terms == "cash":
-                cash_id = data.get("cash_account")
-                if cash_id and data.get("customer"):
-                    try:
-                        voucher = self.generate_cash_receipt_voucher(branch)
-                        receipt = CashReceipt.objects.create(
-                            date=data["date"],
-                            voucher_no=voucher,
-                            cash_account_id=cash_id,
-                            op_account_id=data["customer"],
-                            branch=branch,
-                            amount=sales.grand_total,
-                            narration=f"Auto receipt - Sale {sales.bill_no}",
-                            type="SCR",
-                            sales_entry=sales
-                        )
-                        receipt_created = True
-                        receipt_id = receipt.id
-                        receipt_voucher = voucher
-                    except Exception as e:
-                        print(f"❌ SCR FAILED: {e}")
-                        
-            elif payment_terms == "bank":
-                bank_id = data.get("bank_account")
-                if bank_id and data.get("customer"):
-                    try:
-                        voucher = self.generate_bank_receipt_voucher(branch)
-                        receipt = BankReceipt.objects.create(
-                            date=data["date"],
-                            voucher_no=voucher,
-                            bank_account_id=bank_id,
-                            op_account_id=data["customer"],
-                            branch=branch,
-                            amount=sales.grand_total,
-                            mode="Auto",
-                            narration=f"Auto receipt - Sale {sales.bill_no}",
-                            type="SBR",
-                            sales_entry=sales
-                        )
-                        receipt_created = True
-                        receipt_id = receipt.id
-                        receipt_voucher = voucher
-                    except Exception as e:
-                        print(f" SBR FAILED: {e}")
-            else:
-                receipt_created = True
+            # ── Har row ki alag receipt ──
+            narration = (
+                f"Part payment received - Sale {sales.bill_no}" if terms == "Credit"
+                else f"Auto receipt - Sale {sales.bill_no}"
+            )
+            receipts = []
+            for p in payments:
+                if p["kind"] == "cash":
+                    voucher = _next_receipt_voucher(CashReceipt, branch, "CR")
+                    r = CashReceipt.objects.create(
+                        date=data["date"],
+                        voucher_no=voucher,
+                        cash_account_id=p["account"],
+                        op_account_id=data["customer"],
+                        branch=branch,
+                        amount=p["amount"],
+                        narration=narration,
+                        type="SCR",
+                        sales_entry=sales,
+                        created_by=request.user,
+                    )
+                    receipts.append({"type": "SCR", "id": r.id,
+                                     "voucher_no": voucher, "amount": float(p["amount"])})
+                else:
+                    voucher = _next_receipt_voucher(BankReceipt, branch, "BR")
+                    r = BankReceipt.objects.create(
+                        date=data["date"],
+                        voucher_no=voucher,
+                        bank_account_id=p["account"],
+                        op_account_id=data["customer"],
+                        branch=branch,
+                        amount=p["amount"],
+                        mode=p["bank_mode"],
+                        narration=narration,
+                        type="SBR",
+                        sales_entry=sales,
+                        created_by=request.user,
+                    )
+                    receipts.append({"type": "SBR", "id": r.id,
+                                     "voucher_no": voucher, "amount": float(p["amount"])})
 
             response_data = {
                 "message": "Sales Entry Created",
                 "id": sales.id,
                 "bill_no": sales.bill_no,
                 "branch": branch.branch_name,
-                "receipt_created": receipt_created,
+                "payment_terms": terms,
+                "credit_amount": float(credit),
+                "receipt_created": True,
+                "receipts": receipts,
             }
-            if receipt_id:
-                response_data["receipt_id"] = receipt_id
-                response_data["receipt_voucher"] = receipt_voucher
+            if receipts:
+                response_data["receipt_id"] = receipts[0]["id"]
+                response_data["receipt_voucher"] = receipts[0]["voucher_no"]
 
             return Response(response_data, status=201)
 
+        except SaleValidationError as e:
+            transaction.set_rollback(True)     # adha bana bill DB me na rahe
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
+            transaction.set_rollback(True)
             print(f"❌ FATAL ERROR: {e}")
             import traceback
             traceback.print_exc()
             return Response({"error": str(e)}, status=500)
-
 
 class SalesEntryListAPIView(APIView):
     """List sales — server-side search/filter/pagination.
@@ -430,17 +493,42 @@ class SalesEntryListAPIView(APIView):
         response = paginator.get_paginated_response(serializer.data)
         response.data['overall_total'] = float(overall_total)
         return response
+def _user_display_name(user):
+    """User ka readable naam (name / full name / username / email)."""
+    if not user:
+        return ""
+    for attr in ("name", "full_name"):
+        val = getattr(user, attr, "")
+        if val:
+            return str(val)
+    get_full = getattr(user, "get_full_name", None)
+    if callable(get_full):
+        val = get_full()
+        if val:
+            return val
+    return getattr(user, "username", "") or getattr(user, "email", "") or ""
+
+
+def _has_invoice_settings(s):
+    """Settings row me bank ya terms me se kuch bhi bhara hai?"""
+    if not s:
+        return False
+    return bool(
+        s.sales_bank_name or s.sales_bank_account_number or s.sales_bank_ifsc
+        or s.sales_bank_upi_id or s.sales_bank_account_holder
+        or (s.sales_terms_conditions or "").strip()
+    )
+
+
 class SaleReceiptView(APIView):
-    """Get sale receipt details"""
-    
-    # ✅ CHANGE: IsAuthenticated → IsSuperAdminOrBranchOrPagePermittedEmployee
+    """Get sale receipt details (80mm receipt + A4 invoice dono isi se chalte hain)"""
+
     permission_classes = [IsSuperAdminOrBranchOrPagePermittedEmployee]
-    page_key = "/Addsalesitem"  # ✅ ADD: Frontend route
+    page_key = "/Addsalesitem"
 
     def get(self, request, sale_id):
         from django.shortcuts import get_object_or_404
 
-        # ✅ CHANGE: request.user.branch → get_effective_branch()
         branch = request.user.get_effective_branch()
         if not branch:
             return Response({
@@ -449,11 +537,105 @@ class SaleReceiptView(APIView):
             }, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            sale = get_object_or_404(SalesMaster, id=sale_id, branch=branch)
-            branch_obj = get_display_branch_for_sale(sale.branch)  
+            sale = get_object_or_404(
+                SalesMaster.objects.select_related("customer", "branch", "created_by"),
+                id=sale_id,
+                branch=branch,
+            )
+            branch_obj = get_display_branch_for_sale(sale.branch)
             customer = sale.customer
 
+            def pick(attr):
+                """Display branch se value, na mile to actual sale branch se."""
+                return (getattr(branch_obj, attr, "") or getattr(sale.branch, attr, "") or "")
+
+            logo_url = ""
+            try:
+                if getattr(branch_obj, "branch_logo", None):
+                    logo_url = request.build_absolute_uri(branch_obj.branch_logo.url)
+            except Exception:
+                logo_url = ""
+
+            # ── Invoice settings (bank details + terms) ──
+            inv = setting.objects.filter(branch_id=getattr(branch_obj, "pk", None)).first()
+            if not _has_invoice_settings(inv):
+                inv = setting.objects.filter(branch=sale.branch).first()
+            inv_ok = _has_invoice_settings(inv)
+
+            # ── Items + GST totals ──
+            zero = Decimal("0")
+            t_cgst = t_sgst = t_igst = t_qty = zero
+            gst_toggle = None
+            item_rows = []
+                        # ── Payment breakdown (cash / bank / credit baki) ──
+            pay_rows = []
+            cash_total = bank_total = Decimal("0")
+
+            for r in CashReceipt.objects.filter(sales_entry=sale).select_related("cash_account").order_by("date", "id"):
+                cash_total += r.amount
+                pay_rows.append({
+                    "mode": "Cash", "method": "",
+                    "account": r.cash_account.account_name,
+                    "amount": float(r.amount),
+                    "voucher_no": r.voucher_no,
+                    "date": r.date.strftime("%d-%m-%Y"),
+                })
+            for r in BankReceipt.objects.filter(sales_entry=sale).select_related("bank_account").order_by("date", "id"):
+                bank_total += r.amount
+                pay_rows.append({
+                    "mode": "Bank", "method": r.mode or "",
+                    "account": r.bank_account.account_name,
+                    "amount": float(r.amount),
+                    "voucher_no": r.voucher_no,
+                    "date": r.date.strftime("%d-%m-%Y"),
+                })
+
+            paid_total = cash_total + bank_total
+            balance_due = Decimal("0")
+            if (sale.payment_terms or "").lower() == "credit":
+                balance_due = max(sale.grand_total - paid_total, Decimal("0"))
+
+            parts = []
+            if cash_total > 0:
+                parts.append(f"Cash ₹{cash_total:.2f}")
+            if bank_total > 0:
+                parts.append(f"Bank ₹{bank_total:.2f}")
+            if balance_due > 0:
+                parts.append(f"Credit ₹{balance_due:.2f}")
+            payment_summary = " + ".join(parts) or (sale.payment_terms or "").capitalize()
+
+            for it in sale.items.select_related("item_name", "variant").all():
+                v = it.variant
+                t_cgst += it.cgst or zero
+                t_sgst += it.sgst or zero
+                t_igst += it.igst or zero
+                t_qty += it.qty or zero
+                if gst_toggle is None and it.gst_toggle_status is not None:
+                    gst_toggle = it.gst_toggle_status
+
+                item_rows.append({
+                    # ── purani keys (80mm receipt inhi par chalti hai) ──
+                    "name": it.item_name.itemName,
+                    "qty": float(it.qty),
+                    "price": float(it.price),
+                    "amount": float(it.net_amount),
+                    "basic": float(it.basic_amount),
+                    "tax": float(it.tax_amount),
+                    "discount": float(it.discount_amount),
+                    # ── A4 invoice ke liye keys ──
+                    "hsn_code": it.hsn_code or "",
+                    "unit": it.unit or "",
+                    "discount_percent": float(it.discount_percent or 0),
+                    "tax_percent": float(it.tax_percent or 0),
+                    "cgst": float(it.cgst or 0),
+                    "sgst": float(it.sgst or 0),
+                    "igst": float(it.igst or 0),
+                    "size": (getattr(v, "size", "") or "") if v else "",
+                    "color": (getattr(v, "color", "") or "") if v else "",
+                })
+
             data = {
+                # ── purani keys (as it is) ──
                 "branch_name": branch_obj.branch_name,
                 "address": branch_obj.address or "",
                 "bill_no": sale.bill_no,
@@ -462,7 +644,11 @@ class SaleReceiptView(APIView):
                 "customer_name": getattr(customer, "account_name", ""),
                 "mobile": customer.mobile if customer else "",
                 "payment_mode": sale.payment_terms.capitalize(),
-                
+                "payments": pay_rows,
+                "paid_amount": float(paid_total),
+                "balance_due": float(balance_due),
+                "payment_summary": payment_summary,
+
                 "total_basic": float(sale.total_basic),
                 "total_discount": float(sale.total_discount),
                 "tax_amount": float(sale.total_tax),
@@ -470,23 +656,62 @@ class SaleReceiptView(APIView):
                 "other_expense": float(sale.otherexpnse or 0),
                 "round_off": float(sale.roundamount or 0),
                 "grand_total": float(sale.grand_total),
-                
+
                 "total_amount": float(sale.total_basic),
                 "discount": float(sale.total_discount),
                 "net_amount": float(sale.grand_total),
 
-                "items": [
-                    {
-                        "name": item.item_name.itemName,
-                        "qty": float(item.qty),
-                        "price": float(item.price),
-                        "amount": float(item.net_amount),
-                        "basic": float(item.basic_amount),
-                        "tax": float(item.tax_amount),
-                        "discount": float(item.discount_amount),
-                    }
-                    for item in sale.items.all()
-                ],
+                "items": item_rows,
+
+                # ── A4 invoice ke liye ──
+                "due_date": sale.dueDate.strftime("%d-%m-%Y") if sale.dueDate else "",
+                "narration": sale.narration or "",
+                "created_by_name": _user_display_name(sale.created_by),
+                "branch_state": sale.branch.state or "",
+                "customer_state": getattr(customer, "state", "") or "",
+                "customer_gst_no": getattr(customer, "gst_no", "") or "",
+                "gst_inclusive": gst_toggle is False,
+                "is_igst": t_igst > 0,
+                "total_qty": float(t_qty),
+                "total_cgst": float(t_cgst),
+                "total_sgst": float(t_sgst),
+                "total_igst": float(t_igst),
+
+                "branch_details": {
+                    "name": branch_obj.branch_name,
+                    "address": branch_obj.address or "",
+                    "city": pick("city"),
+                    "state": pick("state"),
+                    "pincode": pick("pincode"),
+                    "phone": pick("phone"),
+                    "email": pick("email"),
+                    "gst_number": pick("gst_number"),
+                    "pan_number": pick("pan_number"),
+                    "logo_url": logo_url,
+                },
+                "customer_details": {
+                    "name": getattr(customer, "account_name", "") or "",
+                    "address": getattr(customer, "address", "") or "",
+                    "city": getattr(customer, "city", "") or "",
+                    "state": getattr(customer, "state", "") or "",
+                    "pincode": getattr(customer, "pincode", "") or "",
+                    "phone": getattr(customer, "phone", "") or "",
+                    "mobile": getattr(customer, "mobile", "") or "",
+                    "email": getattr(customer, "email", "") or "",
+                    "gst_no": getattr(customer, "gst_no", "") or "",
+                    "pan_no": getattr(customer, "pan_card", "") or "",
+                },
+
+                # ── Settings se: bank details + terms & conditions ──
+                "invoice_settings": {
+                    "bank_account_holder": (inv.sales_bank_account_holder or "") if inv_ok else "",
+                    "bank_name": (inv.sales_bank_name or "") if inv_ok else "",
+                    "bank_account_number": (inv.sales_bank_account_number or "") if inv_ok else "",
+                    "bank_ifsc": (inv.sales_bank_ifsc or "") if inv_ok else "",
+                    "bank_branch": (inv.sales_bank_branch or "") if inv_ok else "",
+                    "bank_upi_id": (inv.sales_bank_upi_id or "") if inv_ok else "",
+                    "terms_conditions": (inv.sales_terms_conditions or "") if inv_ok else "",
+                },
             }
             return Response(data, status=status.HTTP_200_OK)
         except Exception as e:
