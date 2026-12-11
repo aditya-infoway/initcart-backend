@@ -55,6 +55,14 @@ class MLMTransaction(models.Model):
         choices=TRANSACTION_TYPE,
     )
 
+    sales_return = models.ForeignKey(
+        "pos.SalesReturnMaster",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="mlm_reversals",
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

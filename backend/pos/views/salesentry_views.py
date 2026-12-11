@@ -254,7 +254,16 @@ class SalesEntryCreateAPIView(APIView):
             sales_gst_toggle = getattr(settings_obj, 'sales_gst_toggle', True)
 
             referral_code = (data.get("referral_code") or "").strip() or None
-            referral_agent_id = data.get("referral_agent_id") or None
+            referral_agent_id = None
+            if referral_code:
+                from mlm.models.agent import Agent
+                ref_agent = (
+                    Agent.objects.filter(user__referral_code__iexact=referral_code, status="approved").first()
+                    or Agent.objects.filter(contact_number=referral_code, status="approved").first()
+                )
+                if not ref_agent:
+                    raise SaleValidationError("Referral code / mobile kisi approved agent ka nahi hai")
+                referral_agent_id = ref_agent.user_id   # User id, Agent id nahi
             freight = Decimal(str(data.get("frightcharge") or 0))
             other = Decimal(str(data.get("otherexpnse") or 0))
             rnd = Decimal(str(data.get("roundamount") or 0))
@@ -396,6 +405,7 @@ class SalesEntryCreateAPIView(APIView):
                     )
                     receipts.append({"type": "SBR", "id": r.id,
                                      "voucher_no": voucher, "amount": float(p["amount"])})
+
 
             response_data = {
                 "message": "Sales Entry Created",
@@ -1025,37 +1035,7 @@ class ReceiveSalesCreditBillCashAPIView(APIView):
                 cash_receipt.type = "SCR"
                 cash_receipt.save(update_fields=["type"])
             
-            from django.db.models import Sum as DjangoSum
-            from pos.models.cashreceipt import CashReceipt as CR
-            from pos.models.bankreceipt import BankReceipt as BR
 
-            total_received = CR.objects.filter(
-                sales_entry=sales_bill
-            ).aggregate(total=DjangoSum('amount'))['total'] or Decimal('0')
-
-            total_received += BR.objects.filter(
-                sales_entry=sales_bill
-            ).aggregate(total=DjangoSum('amount'))['total'] or Decimal('0')
-
-            pending = sales_bill.grand_total - total_received
-
-            if pending <= Decimal('0.005') and not sales_bill.mlm_commission_processed:
-                try:
-                    from utils.pos_profit_engine import distribute_pos_profit
-                    from pos.models.pos_profit_settings import POSProfitSettings
-
-                    walk_in_toggle = POSProfitSettings.get_toggle()
-                    distribute_pos_profit(
-                        pos_sale=sales_bill,
-                        branch_user=sales_bill.branch.user,
-                        purchaser_user=sales_bill.referral_agent,
-                        walk_in_toggle=walk_in_toggle,
-                        referral_code_given=bool(sales_bill.referral_code),
-                    )
-                    sales_bill.mlm_commission_processed = True
-                    sales_bill.save(update_fields=["mlm_commission_processed"])
-                except Exception as mlm_err:
-                    pass
 
             return Response({
                 'success': True,
@@ -1242,37 +1222,7 @@ class ReceiveSalesCreditBillBankAPIView(APIView):
                 created_by=request.user,
             )
             
-            from django.db.models import Sum as DjangoSum
-            from pos.models.cashreceipt import CashReceipt as CR
-            from pos.models.bankreceipt import BankReceipt as BR
 
-            total_received = CR.objects.filter(
-                sales_entry=sales_bill
-            ).aggregate(total=DjangoSum('amount'))['total'] or Decimal('0')
-
-            total_received += BR.objects.filter(
-                sales_entry=sales_bill
-            ).aggregate(total=DjangoSum('amount'))['total'] or Decimal('0')
-
-            pending = sales_bill.grand_total - total_received
-
-            if pending <= Decimal('0.005') and not sales_bill.mlm_commission_processed:
-                try:
-                    from utils.pos_profit_engine import distribute_pos_profit
-                    from pos.models.pos_profit_settings import POSProfitSettings
-
-                    walk_in_toggle = POSProfitSettings.get_toggle()
-                    distribute_pos_profit(
-                        pos_sale=sales_bill,
-                        branch_user=sales_bill.branch.user,
-                        purchaser_user=sales_bill.referral_agent,
-                        walk_in_toggle=walk_in_toggle,
-                        referral_code_given=bool(sales_bill.referral_code),
-                    )
-                    sales_bill.mlm_commission_processed = True
-                    sales_bill.save(update_fields=["mlm_commission_processed"])
-                except Exception as mlm_err:
-                    pass
 
             return Response({
                 'success': True,

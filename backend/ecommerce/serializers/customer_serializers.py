@@ -15,6 +15,7 @@ from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.utils.encoding import force_bytes, force_str    
 from django.core.mail import send_mail
 from django.conf import settings
+from users.utils.mobile import mobile_in_use
 
 # All roles that count as "customer" — single source of truth
 CUSTOMER_ROLES = (
@@ -62,6 +63,8 @@ class CustomerRegistrationSerializer(serializers.Serializer):
         phone_digits = ''.join(filter(str.isdigit, value))
         if len(phone_digits) < 10:
             raise serializers.ValidationError("Phone number must be at least 10 digits.")
+        if mobile_in_use(phone_digits):
+            raise serializers.ValidationError("This mobile number is already registered.")
         return phone_digits
 
     def validate(self, data):

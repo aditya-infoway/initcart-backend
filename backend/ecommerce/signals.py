@@ -71,6 +71,8 @@ def _sync_self_purchase_agent_sales(customer, activation_item=None):
     delivered_total = sum(
         (item.net_amount for item in delivered_items), Decimal("0.00")
     )
+    from utils.agent_status import get_agent_pos_sales_total
+    delivered_total += get_agent_pos_sales_total(customer)    
 
     changed = []
     if delivered_total != agent.total_sales:

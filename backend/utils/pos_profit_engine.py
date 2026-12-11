@@ -31,36 +31,38 @@ from utils.wallet_engine import credit_wallet
 
 def calculate_pos_sale_profit(sales_items):
     """
-    SalesMaster ke items se total profit calculate karo.
-    Profit per item = basic_amount - (purchasePrice × qty)
-    basic_amount already discount + GST handle kiya hua hai.
+    Ek sales entry ke SAB items ka profit jodke total profit return karta hai.
+    Profit per item = basic_amount - (purchase_price × qty)
+    purchase_price = sale ke time ka snapshot (GST minus, history average),
+    yahi price profit report mein use hota hai.
     """
     total_profit = Decimal("0")
+    item_count = 0
 
     for item in sales_items:
+        item_count += 1
         sales_basic = Decimal(str(item.basic_amount or 0))
+        qty = Decimal(str(item.qty or 0))
 
-        purchase_price = Decimal("0")
-        if item.variant:
-            purchase_price = Decimal(str(item.variant.purchasePrice or 0))
-        elif item.item_name:
-            first_variant = item.item_name.variants.first()
-            if first_variant:
-                purchase_price = Decimal(str(first_variant.purchasePrice or 0))
+        try:
+            purchase_price = Decimal(str(item.effective_purchase_price or 0))
+        except Exception:
+            purchase_price = Decimal("0")
+            if item.variant:
+                purchase_price = Decimal(str(item.variant.purchasePrice or 0))
 
-        qty         = Decimal(str(item.qty or 0))
-        item_profit = sales_basic - (purchase_price * qty)
-
-        print(
-            f"   {item.item_name.itemName if item.item_name else '?'} | "
-            f"Sales Basic: {sales_basic} | "
-            f"Purchase: {purchase_price} × {qty} = {purchase_price * qty} | "
-            f"Item Profit: {item_profit}"
-        )
+        item_cost = purchase_price * qty
+        item_profit = sales_basic - item_cost
         total_profit += item_profit
 
+        print(
+            f"   [{item_count}] {item.item_name.itemName if item.item_name else '?'} | "
+            f"Basic: {sales_basic} | Cost: {purchase_price} × {qty} = {item_cost} | "
+            f"Profit: {item_profit}"
+        )
+
     total_profit = total_profit.quantize(Decimal("0.01"))
-    print(f"   Total Profit: ₹{total_profit}")
+    print(f"   Items: {item_count} | TOTAL PROFIT (all items): ₹{total_profit}")
     return total_profit
 
 
@@ -101,26 +103,21 @@ def distribute_pos_profit(
     total_profit = calculate_pos_sale_profit(sales_items)
     
     # ✅ Sale ka total amount (grand_total) — sales requirement ke liye
-    total_sale_amount = pos_sale.grand_total or Decimal("0")
+    from pos.utils.pos_commission import pos_sale_net_amount
+    total_sale_amount = pos_sale_net_amount(pos_sale)
+
+    # ✅ Referral agent ki eligibility sales — profit zero ho tab bhi count hogi
+    if referral_code_given and purchaser_user is not None:
+        from utils.agent_status import add_pos_sales_to_agent
+        add_pos_sales_to_agent(purchaser_user, total_sale_amount, pos_sale)
 
     if total_profit <= Decimal("0"):
-        print("  ⚠ Profit zero ya negative — kuch distribute nahi hoga")
+        print("  ⚠ Profit zero or negative — no distribution")
         return {"status": "no_profit", "total_profit": 0}
 
     # ── CASE 1: Referral code diya → hamesha MLM ────────────────────────
     if referral_code_given and purchaser_user is not None:
-        print("\n  🔗 Mode: MLM Distribution (referral code diya)")
-        
-        # ── ✅ PURCHASER (REFERRAL AGENT) KI TOTAL_SALES UPDATE ──
-        if purchaser_user:
-            try:
-                from mlm.models.agent import Agent
-                agent = Agent.objects.get(user=purchaser_user, status="approved")
-                agent.add_sales(total_sale_amount)  # ✅ Grand total
-                print(f"  Purchaser {agent.full_name} total_sales: +₹{total_sale_amount}")
-            except Agent.DoesNotExist:
-                pass
-        
+        print("\n  Mode: MLM Distribution (referral code given)")
         return _mlm_distribution(pos_sale, branch_user, purchaser_user, total_profit)
 
     # ── CASE 2: Walk-in (no referral code) ──────────────────────────────

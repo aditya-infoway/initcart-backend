@@ -51,7 +51,7 @@ class DashboardSummaryView(APIView):
         # ✅ Employee ko bhi branch_id override allow karo
         branch_id_param = request.query_params.get('branch_id')
         if branch_id_param:
-            if is_superadmin or is_employee:
+            if is_superadmin or (is_employee and branch.user and branch.user.role == 'superadmin'):
                 try:
                     branch = Branch.objects.get(id=branch_id_param)
                 except Branch.DoesNotExist:
@@ -239,7 +239,7 @@ class ProductStatisticsAPIView(APIView):
 
         branch_id_param = request.query_params.get('branch_id')
         if branch_id_param:
-            if is_superadmin or is_employee:
+            if is_superadmin or (is_employee and branch.user and branch.user.role == 'superadmin'):
                 try:
                     branch = Branch.objects.get(id=branch_id_param)
                 except Branch.DoesNotExist:
@@ -354,7 +354,7 @@ class SalesDashboardAPIView(APIView):
 
         branch_id_param = request.query_params.get('branch_id')
         if branch_id_param:
-            if is_superadmin or is_employee:
+            if is_superadmin or (is_employee and branch.user and branch.user.role == 'superadmin'):
                 try:
                     branch = Branch.objects.get(id=branch_id_param)
                 except Branch.DoesNotExist:

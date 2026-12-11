@@ -134,3 +134,7 @@ class BankReceipt(CreatedByMixin, models.Model):
                     print(f"No party balance update needed")
 
             super().save(*args, **kwargs)
+
+            if is_new and self.sales_entry_id:
+                from pos.utils.pos_commission import maybe_distribute_pos_commission
+                maybe_distribute_pos_commission(self.sales_entry_id)

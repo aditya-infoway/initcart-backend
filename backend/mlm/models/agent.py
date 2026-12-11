@@ -78,6 +78,14 @@ class Agent(models.Model):
         blank=True,
         related_name='minimum_achieving_agents_item'
     )
+
+    minimum_achieved_pos_sale = models.ForeignKey(
+        'pos.SalesMaster',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='minimum_achieving_agents_pos'
+    )
     def __str__(self):
         return self.full_name
     
