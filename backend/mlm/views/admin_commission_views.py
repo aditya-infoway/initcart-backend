@@ -38,7 +38,7 @@ class AdminMLMOverviewAPIView(APIView):
 
         # ── All MLM transactions ──────────────────────────────────────
         all_tx = MLMTransaction.objects.select_related(
-            "user", "order", "user__agent","pos_sale"
+            "user", "order", "user__agent", "pos_sale", "pos_sale__branch"
         ).order_by("-created_at")
 
         total_upline_paid   = Decimal("0")
@@ -65,10 +65,17 @@ class AdminMLMOverviewAPIView(APIView):
                 "agent_type":   agent_obj.agent_type if agent_obj else "—",
                 "username":     tx.user.username,
                 "order": (
-                    tx.order.order_number if tx.order
-                    else tx.pos_sale.bill_no if tx.pos_sale
+                    tx.order.order_number if tx.order_id
+                    else tx.pos_sale.bill_no if tx.pos_sale_id
                     else None
                 ),
+                "source": "website" if tx.order_id else ("pos" if tx.pos_sale_id else None),
+                "source_name": (
+                    "Website Order" if tx.order_id
+                    else f"POS ({tx.pos_sale.branch.branch_name})" if tx.pos_sale_id
+                    else None
+                ),
+                "is_reversal": amount < 0,
                 "amount":       float(amount),
                 "level":        tx.level,
                 "percentage":   float(tx.percentage),
@@ -189,7 +196,7 @@ class AdminAgentCommissionDetailAPIView(APIView):
 
         transactions_qs = MLMTransaction.objects.filter(
             user=agent.user
-        ).select_related("order", "pos_sale").order_by("-created_at")
+        ).select_related("order", "pos_sale", "pos_sale__branch").order_by("-created_at")
 
         mlm_tx, pos_tx, soc_tx = [], [], []
         total_mlm = total_pos = total_soc = Decimal("0")
@@ -198,6 +205,7 @@ class AdminAgentCommissionDetailAPIView(APIView):
         for tx in transactions_qs:
             amount  = Decimal(str(tx.amount))
             tx_type = tx.transaction_type
+
             tx_data = {
                 "id":         tx.id,
                 "order": (
@@ -205,12 +213,29 @@ class AdminAgentCommissionDetailAPIView(APIView):
                     else tx.pos_sale.bill_no if tx.pos_sale
                     else None
                 ),
+
+                # Transaction source details
+                "source": "website" if tx.order_id else ("pos" if tx.pos_sale_id else None),
+
+                "source_name": (
+                    "Website Order" if tx.order_id
+                    else f"POS ({tx.pos_sale.branch.branch_name})" if tx.pos_sale_id
+                    else None
+                ),
+
+                "branch_name": (
+                    tx.pos_sale.branch.branch_name
+                    if tx.pos_sale_id and tx.pos_sale.branch_id
+                    else None
+                ),
+
                 "amount":     float(amount),
                 "level":      tx.level,
                 "percentage": float(tx.percentage),
                 "type":       tx_type,
                 "date":       tx.created_at.isoformat(),
             }
+
 
             if tx_type == "upline":
                 total_mlm += amount

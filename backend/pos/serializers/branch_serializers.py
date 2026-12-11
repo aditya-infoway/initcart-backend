@@ -7,6 +7,7 @@ from pos.models.branch import Branch
 from pos.models.account import Account
 from pos.serializers.mixins_serializers import CreatedByReadMixin, CreatedByWriteMixin
 from pos.utils.branch_accounts import create_main_creditor_account
+from users.utils.mobile import mobile_in_use
 
 User = get_user_model()
 
@@ -47,6 +48,8 @@ class BranchCreateSerializer(CreatedByWriteMixin, serializers.ModelSerializer):
         if Branch.objects.filter(email=attrs["email"]).exists():
             raise serializers.ValidationError({"email": "Branch with this email already exists."})
 
+        if mobile_in_use(attrs.get("phone")):
+            raise serializers.ValidationError({"phone": "This mobile number is already registered."})
         debitor = attrs.get("sundry_debitor_account")
         creditor = attrs.get("sundry_creditor_account")
         if debitor and creditor:
@@ -219,6 +222,14 @@ class BranchUpdateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("This email is already used by another branch.")
         return value
 
+    def validate_phone(self, value):
+        value = (value or "").strip()
+        if self.instance and value == (self.instance.phone or "").strip():
+            return value   # badla nahi to purane data ko mat roko
+        uid = self.instance.user_id if self.instance else None
+        if value and mobile_in_use(value, exclude_user_id=uid):
+            raise serializers.ValidationError("This mobile number is already registered.")
+        return value
     def validate(self, attrs):
         debitor = attrs.get("sundry_debitor_account")
         creditor = attrs.get("sundry_creditor_account")

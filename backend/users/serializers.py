@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from django.contrib.auth.password_validation import validate_password
 from users.models import User
+from .utils.mobile import mobile_in_use
 
 
 class UserRegisterSerializer(serializers.ModelSerializer):
@@ -31,6 +32,12 @@ class UserRegisterSerializer(serializers.ModelSerializer):
         # Superadmin email se koi aur register nahi kar sakta
         if User.objects.filter(email=value).exists():
             raise serializers.ValidationError("Email already registered.")
+        return value
+
+    def validate_phone(self, value):
+        value = (value or "").strip()
+        if value and mobile_in_use(value):
+            raise serializers.ValidationError("This mobile number is already registered.")
         return value
 
     def validate_role(self, value):

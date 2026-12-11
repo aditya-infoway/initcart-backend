@@ -7,7 +7,7 @@ from ecommerce.models.vendor import (
 )
 
 User = get_user_model()
-
+from users.utils.mobile import mobile_in_use    
 
 # ================================
 #  VENDOR REGISTRATION (Frontend)
@@ -29,6 +29,9 @@ class VendorRegistrationSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         if Vendor.objects.filter(email=attrs["email"]).exists():
             raise serializers.ValidationError({"email": "Vendor with this email already exists."})
+
+        if mobile_in_use(attrs.get("phone")):
+            raise serializers.ValidationError({"phone": "This mobile number is already registered."})        
 
         if attrs["password"] != attrs["confirm_password"]:
             raise serializers.ValidationError({"confirm_password": "Passwords do not match."})

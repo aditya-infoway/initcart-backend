@@ -13,7 +13,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework.authentication import SessionAuthentication
-
+from users.utils.mobile import mobile_in_use
 # MODELS
 from ecommerce.models.vendor import (
     Vendor, VendorApprovalRequest, VendorWallet,
@@ -67,7 +67,7 @@ class VendorViewSet(viewsets.ModelViewSet):
     # ✅ PARTIAL UPDATE METHOD - For PATCH requests
     def partial_update(self, request, *args, **kwargs):
         """Handle PATCH requests for partial updates"""
-        print("🔄 PATCH request received for vendor update")
+        print(" PATCH request received for vendor update")
         return self._handle_update(request, partial=True, *args, **kwargs)
 
     def _handle_update(self, request, partial=False, *args, **kwargs):
@@ -80,7 +80,14 @@ class VendorViewSet(viewsets.ModelViewSet):
         
         # Create a mutable copy of request data
         data = request.data.copy()
-        
+
+        new_phone = (data.get("phone") or "").strip()
+        if new_phone and new_phone != (vendor.phone or "").strip() \
+                and mobile_in_use(new_phone, exclude_user_id=vendor.user_id):
+            return Response(
+                {"success": False, "message": "This mobile number is already registered."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )        
         # Handle password separately
         raw_password = data.get("password")
         password_updated = False
@@ -208,6 +215,14 @@ class VendorViewSet(viewsets.ModelViewSet):
             
             try:
                 vendor = Vendor.objects.get(id=vendor_id)
+
+                new_phone = (data.get("phone") or "").strip()
+                if new_phone and new_phone != (vendor.phone or "").strip() \
+                        and mobile_in_use(new_phone, exclude_user_id=vendor.user_id):
+                    return Response(
+                        {"error": "This mobile number is already registered."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )                
                 
                 # Handle password update separately
                 raw_password = data.get("password")
@@ -298,7 +313,11 @@ class VendorViewSet(viewsets.ModelViewSet):
             raw_password = data.get("password")
             if not raw_password:
                 return Response({"error": "Password is required"}, status=status.HTTP_400_BAD_REQUEST)
-            
+            if mobile_in_use(data.get("phone")):
+                return Response(
+                    {"error": "This mobile number is already registered."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )            
             # Create Django user
             try:
                 user = User.objects.create_user(

@@ -103,6 +103,8 @@ def reverse_commission_for_return(refund):
             delivered_total = sum(
                 (i.net_amount for i in delivered_items), Decimal("0.00")
             )
+            from utils.agent_status import get_agent_pos_sales_total
+            delivered_total += get_agent_pos_sales_total(agent.user)            
 
             agent.total_sales = delivered_total
             update_fields.append('total_sales')
@@ -112,7 +114,7 @@ def reverse_commission_for_return(refund):
             reduce_by = Decimal(str(refund.refund_amount))
             agent.total_sales = max(Decimal('0'), agent.total_sales - reduce_by)
             update_fields.append('total_sales')
-            print(f"    ↩️ {agent.full_name} total_sales: -₹{reduce_by} = ₹{agent.total_sales}")
+            print(f" {agent.full_name} total_sales: -₹{reduce_by} = ₹{agent.total_sales}")
 
         from mlm.models.mlm_settings import MLMSettings
         settings_obj = MLMSettings.objects.first()
@@ -123,12 +125,15 @@ def reverse_commission_for_return(refund):
             if agent.is_active_agent:
                 agent.is_active_agent = False
                 update_fields.append('is_active_agent')
-                print(f"    ⚠️ Agent deactivated (sales fell below minimum): {agent.full_name}")
+                print(f"  Agent deactivated (sales fell below minimum): {agent.full_name}")
 
-            if agent.minimum_achieved_at is not None or agent.minimum_achieved_item_id is not None:
+            if (agent.minimum_achieved_at is not None
+                    or agent.minimum_achieved_item_id is not None
+                    or agent.minimum_achieved_pos_sale_id is not None):
                 agent.minimum_achieved_at = None
                 agent.minimum_achieved_item = None
-                update_fields += ['minimum_achieved_at', 'minimum_achieved_item']
+                agent.minimum_achieved_pos_sale = None
+                update_fields += ['minimum_achieved_at', 'minimum_achieved_item', 'minimum_achieved_pos_sale']
                 print(f"    🔄 Cleared minimum_achieved_at/order for {agent.full_name} "
                       f"(will be re-set on next threshold crossing)")
 

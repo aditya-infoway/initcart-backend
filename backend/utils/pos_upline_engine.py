@@ -37,7 +37,7 @@ def get_pos_upline_chain(purchaser_user, max_levels=None, current_pos_sale=None)
 
     # ── SLOT 2: Purchaser → current_pos_sale se check ────────────────
     # ✅ current_pos_sale pass karo taaki activation order skip ho
-    purchaser_active = is_agent_active(purchaser_user, current_order=current_pos_sale)
+    purchaser_active = is_agent_active(purchaser_user, current_pos_sale=current_pos_sale)
 
     if purchaser_active:
         chain.append({"level": level, "user": purchaser_user})
@@ -112,7 +112,7 @@ def calculate_pos_mlm_distribution(purchaser_user, total_mlm_profit, total_profi
     if service_amt > Decimal("0"):
         try:
             purchaser_agent = Agent.objects.get(user=purchaser_user, status="approved")
-            if purchaser_agent.agent_type == "society" and is_agent_active(purchaser_user, current_order=current_pos_sale):
+            if purchaser_agent.agent_type == "society" and is_agent_active(purchaser_user, current_pos_sale=current_pos_sale):
                 society_extra = {
                     "user": purchaser_user,
                     "amount": service_amt,

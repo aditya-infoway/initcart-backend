@@ -384,6 +384,14 @@ class SalesReturnCreateAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
         
+        try:
+            with transaction.atomic():
+                from utils.pos_commission_reversal import reverse_pos_commission_for_return
+                reverse_pos_commission_for_return(sales_return)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
         return Response(response, status=201)
 
 
@@ -532,7 +540,12 @@ class SalesReturnDeleteAPIView(APIView):
                     item_obj = item.item
                     item_obj.current_stock -= qty
                     item_obj.save()
-            
+            try:
+                from utils.pos_commission_reversal import restore_agent_sales_on_return_delete
+                restore_agent_sales_on_return_delete(sales_return)
+            except Exception:
+                import traceback
+                traceback.print_exc()
             # Delete associated payments
             CashPayment.objects.filter(sales_return=sales_return).delete()
             BankPayment.objects.filter(sales_return=sales_return).delete()

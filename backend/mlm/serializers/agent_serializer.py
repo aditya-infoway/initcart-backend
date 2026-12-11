@@ -4,12 +4,13 @@ from mlm.models.agent import Agent
 from mlm.models.mlm_settings import MLMSettings
 from users.models import User
 from users.utils.permissions import IsSuperAdmin
+from users.utils.mobile import mobile_in_use
 
 
 class AgentRegistrationSerializer(serializers.ModelSerializer):
 
     password = serializers.CharField(write_only=True)
-    email = serializers.EmailField(required=True)   # ✅ write_only hata diya
+    email = serializers.EmailField(required=True)   # write_only hata diya
     created_by = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
@@ -27,7 +28,7 @@ class AgentRegistrationSerializer(serializers.ModelSerializer):
         contact_number = data.get("contact_number")
         email = data.get("email")
 
-        if contact_number and User.objects.filter(username=contact_number).exists():
+        if contact_number and mobile_in_use(contact_number):
             raise serializers.ValidationError(
                 {"contact_number": "This mobile number is already registered. Please use a different number."}
             )
@@ -143,7 +144,7 @@ class AgentUpdateSerializer(serializers.ModelSerializer):
         read_only_fields = ["status", "user", "created_by", "created_at"]
 
     def validate_contact_number(self, value):
-        if self.instance and User.objects.filter(username=value).exclude(id=self.instance.user_id).exists():
+        if self.instance and mobile_in_use(value, exclude_user_id=self.instance.user_id):
             raise serializers.ValidationError("This mobile number is already registered with another agent.")
         return value
 

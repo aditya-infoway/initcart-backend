@@ -20,7 +20,7 @@ from django.contrib.auth import get_user_model
 
 from pos.models.settings import setting
 from pos.views.settings_views import ensure_branch_setting
-from django.contrib.auth.hashers import make_password 
+from django.contrib.auth.hashers import make_password
 from django.db.models import Q
 
 
@@ -41,7 +41,8 @@ from pos.utils.pagination import StandardReportPagination
 
 User = get_user_model()
 
-#  BRANCH VIEWSET (CRUD + Admin Create)
+#  
+# BRANCH VIEWSET (CRUD + Admin Create)
 
 
 class BranchViewSet(viewsets.ModelViewSet):
